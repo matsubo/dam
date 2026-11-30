@@ -15,7 +15,12 @@
 #     build lacks compression, which dam uses for chunks older than 30 days.
 #     The loader must not be older than the extension, so it is pinned too.
 #   - timescaledb_toolkit 1.26.0 (same repository)
-#   - PostGIS 3.6.4 from PGDG
+#   - PostGIS 3.6.4 from PGDG. PGDG's live suite keeps only the newest
+#     build, so the pinned one is also looked up in PGDG's archive suite
+#     (apt-archive.postgresql.org, trixie-pgdg-archive), signed by the same
+#     key the base image already trusts. The archive holds every build the
+#     live suite ever had, so it adds older versions without changing the
+#     candidate for anything left unpinned.
 # pg_trgm and pgcrypto ship with PostgreSQL itself.
 #
 # Bump a version only together with `ALTER EXTENSION ... UPDATE` on the
@@ -59,6 +64,13 @@ RUN set -eux; \
     rm /tmp/timescaledb.asc; \
     echo "deb [signed-by=/usr/share/keyrings/timescaledb.gpg] https://packagecloud.io/timescale/timescaledb/debian/ trixie main" \
       > /etc/apt/sources.list.d/timescaledb.list; \
+    printf '%s\n' \
+      'Types: deb' \
+      'URIs: https://apt-archive.postgresql.org/pub/repos/apt' \
+      'Suites: trixie-pgdg-archive' \
+      'Components: main' \
+      'Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg' \
+      > /etc/apt/sources.list.d/pgdg-archive.sources; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       "timescaledb-2-${TIMESCALEDB_VERSION}-postgresql-${PG_MAJOR}=${TIMESCALEDB_DEB}" \
