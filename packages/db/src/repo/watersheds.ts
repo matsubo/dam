@@ -218,11 +218,14 @@ export interface WatershedStorageChange {
 type ChangeBucket = 'current' | 'h1' | 'h6' | 'h12' | 'd1' | 'd7' | 'd30' | 'd365' | 'd1825';
 type BucketTotal = { total: string | null; pickedAt: Date | null };
 
-const SUB_DAY: [ChangeBucket, string][] = [
-  ['current', '0 seconds'],
-  ['h1', '1 hour'],
-  ['h6', '6 hours'],
-  ['h12', '12 hours'],
+const HOUR_MS = 3_600_000;
+
+/** Sub-day buckets and their look-back in hours. */
+const SUB_DAY: [ChangeBucket, number][] = [
+  ['current', 0],
+  ['h1', 1],
+  ['h6', 6],
+  ['h12', 12],
 ];
 const DAY_PLUS: [ChangeBucket, number][] = [
   ['d1', 1],
@@ -234,49 +237,45 @@ const DAY_PLUS: [ChangeBucket, number][] = [
 
 /**
  * Per bucket, the SUM of the dams' readings (dam_reading()) as of
- * `anchor − lookback`, and the oldest reading picked. The anchor is a bound
- * parameter and each bucket its own LATERAL with a constant offset, so every
- * reading prunes chunks at executor startup: one LATERAL over a VALUES list
- * of offsets re-ran exclusion per row, and an anchor computed in the same
- * query (or passed as a sub-select, which also stops the function from being
- * inlined) did the same — 0.8 s → 0.08 s for the national strip.
+ * `anchor − hoursBack`, and the oldest reading picked.
+ *
+ * One statement per bucket, run one after another, each with its moment
+ * computed here and bound as a timestamptz. The planner then sees a
+ * constant moment: with a window, chunk exclusion happens at plan time
+ * and the plan holds only the chunks inside it. Before, all buckets were
+ * LATERALs of one statement with the moment written as
+ * `anchor::TIMESTAMPTZ - interval`, which the planner cannot fold, so it
+ * planned every chunk of the hypertable once per LATERAL and pruned them
+ * at executor startup. On production (225 chunks, 222 compressed,
+ * 2026-12-10) that one plan took a backend to ~450-640 MB for a 14-dam
+ * watershed, several watershed pages at once took the database container
+ * past its 3264Mi limit, and the national strip took 122 MB. Split and
+ * bound, the same totals cost 71 MB (watershed, no window: the planner
+ * still sees every chunk, now for one LATERAL at a time) and 4 MB (national,
+ * 2-day window), and both run faster. The intervals are whole hours and
+ * days and the server runs in UTC, so the arithmetic here equals
+ * PostgreSQL's.
  */
 async function readingTotalsAt(
   damIds: bigint[],
   anchor: Date,
-  buckets: [ChangeBucket, string][],
+  buckets: [ChangeBucket, number][],
   window: string | null,
 ): Promise<Map<ChangeBucket, BucketTotal>> {
   const win = window === null ? sql`NULL::INTERVAL` : sql`${window}::INTERVAL`;
-  const join = (parts: ReturnType<typeof sql>[], sep: ReturnType<typeof sql>) =>
-    parts.reduce((acc, p) => sql`${acc}${sep}${p}`);
-  const cols = join(
-    buckets.map(
-      ([b]) =>
-        sql`SUM(${sql(b)}.storage_volume_m3)::TEXT AS ${sql(`${b}_total`)}, MIN(${sql(b)}.observed_at) AS ${sql(`${b}_at`)}`,
-    ),
-    sql`, `,
-  );
-  const laterals = join(
-    buckets.map(
-      ([b, back]) =>
-        sql`LEFT JOIN LATERAL dam_reading(d.id, TRUE, ${win}, ${anchor}::TIMESTAMPTZ - ${back}::INTERVAL) ${sql(b)} ON TRUE`,
-    ),
-    sql` `,
-  );
   const ids = damIds.map(String);
-  const [row] = await sql<Record<string, string | Date | null>[]>`
-    SELECT ${cols} FROM dams d ${laterals} WHERE d.id = ANY(${ids}::BIGINT[])
-  `;
-  return new Map(
-    buckets.map(([b]) => [
-      b,
-      {
-        total: (row?.[`${b}_total`] as string | null) ?? null,
-        pickedAt: (row?.[`${b}_at`] as Date | null) ?? null,
-      },
-    ]),
-  );
+  const totals = new Map<ChangeBucket, BucketTotal>();
+  for (const [b, hoursBack] of buckets) {
+    const asOf = new Date(anchor.getTime() - hoursBack * HOUR_MS);
+    const [row] = await sql<BucketTotal[]>`
+      SELECT SUM(r.storage_volume_m3)::TEXT AS total, MIN(r.observed_at) AS "pickedAt"
+      FROM dams d
+      LEFT JOIN LATERAL dam_reading(d.id, TRUE, ${win}, ${asOf}::TIMESTAMPTZ) r ON TRUE
+      WHERE d.id = ANY(${ids}::BIGINT[])
+    `;
+    totals.set(b, { total: row?.total ?? null, pickedAt: row?.pickedAt ?? null });
+  }
+  return totals;
 }
 
 function toChange(m: Map<ChangeBucket, BucketTotal>): WatershedStorageChange {
@@ -330,9 +329,9 @@ export async function watershedStorageChange(watershedId: bigint): Promise<Water
   `;
   if (latest.length === 0) return toChange(new Map());
   const anchor = new Date(Math.max(...latest.map((r) => r.t.getTime())));
-  const buckets: [ChangeBucket, string][] = [
+  const buckets: [ChangeBucket, number][] = [
     ...SUB_DAY,
-    ...DAY_PLUS.map(([b, days]): [ChangeBucket, string] => [b, `${days} days`]),
+    ...DAY_PLUS.map(([b, days]): [ChangeBucket, number] => [b, days * 24]),
   ];
   return toChange(
     await readingTotalsAt(
