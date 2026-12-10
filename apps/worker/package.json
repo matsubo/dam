@@ -14,7 +14,7 @@
     "@dam/core": "workspace:*",
     "@dam/db": "workspace:*",
     "fflate": "^0.8.3",
-    "graphile-worker": "^0.18.0",
+    "graphile-worker": "^0.18.1",
     "unpdf": "^1.9.1"
   }
 }
