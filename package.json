@@ -22,10 +22,10 @@
     "node": ">=24"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.10",
-    "@playwright/test": "^1.65.2",
+    "@biomejs/biome": "^2.6.11",
+    "@playwright/test": "^1.66.1",
     "@types/bun": "latest",
-    "postgres": "^3.4.10",
-    "typescript": "^7.0.2"
+    "postgres": "^3.4.11",
+    "typescript": "^7.1.2"
   }
 }
