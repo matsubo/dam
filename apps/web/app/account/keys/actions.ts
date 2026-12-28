@@ -6,9 +6,7 @@ import { redirect } from 'next/navigation';
 import { auth } from '../../../auth.ts';
 
 export type IssueState =
-  | { status: 'idle' }
-  | { status: 'issued'; plaintext: string }
-  | { status: 'limit'; max: number };
+  { status: 'idle' } | { status: 'issued'; plaintext: string } | { status: 'limit'; max: number };
 
 /**
  * Returns the plaintext to the form that asked for it. It used to travel in a
